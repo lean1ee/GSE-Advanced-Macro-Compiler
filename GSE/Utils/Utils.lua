@@ -2149,8 +2149,12 @@ function GSE:GSSlash(input)
             GSE.Print(L["Your ClassID is "] .. currentclassId .. " " .. Statics.SpecIDList[currentclassId], GNOME)
         else
             local currentSpecID = GSE.GetCurrentSpecID()
-            local _, specname, _, _, _, _, _ = GetSpecializationInfoByID(currentSpecID)
-            specname = specname or "None"
+            local specname
+            if GetSpecializationInfoByID then
+                local _, name = GetSpecializationInfoByID(currentSpecID)
+                specname = name
+            end
+            specname = specname or (Statics.SpecIDList and Statics.SpecIDList[currentSpecID]) or "None"
             GSE.Print(
                 L["Your current Specialisation is "] ..
                     currentSpecID .. ":" .. specname .. L["  The Alternative ClassID is "] .. currentclassId,
@@ -2416,6 +2420,11 @@ colorTable[0] = "|r"
 Statics.IndentationColorTable = colorTable
 
 do
+    -- Weak-keyed maps keep per-button state off Blizzard/addon action buttons
+    -- so mutating them never taints protected frames.
+    local abMenuOpenedAt = setmetatable({}, {__mode = "k"})
+    local rightClickHooked = setmetatable({}, {__mode = "k"})
+
     -- A tick or untick in the menu's State picker is saved at once and put
     -- on the buttons once the menu has closed. Put on at once, the button
     -- blinks out as its rows are taken off and put back, and WoW closes a
@@ -2466,14 +2475,14 @@ do
             local ok, left, top = pcall(function() return open:GetLeft(), open:GetTop() end)
             reopenPlace = ok and left and top and { owner = owner, left = left, top = top, at = GetTime() } or nil
             inPlaceMenu = open
-            owner.gseABMenuOpenedAt = nil
+            abMenuOpenedAt[owner] = nil
             reopen(owner, "RightButton")
             -- Not taken: the handler has no menu for the button in this
             -- state, and the open one goes; or it is putting waiting ticks on
-            -- the buttons first and opens a moment later (gseABMenuOpenedAt).
+            -- the buttons first and opens a moment later (abMenuOpenedAt).
             if inPlaceMenu then
                 inPlaceMenu = nil
-                if not owner.gseABMenuOpenedAt then manager:CloseMenus() end
+                if not abMenuOpenedAt[owner] then manager:CloseMenus() end
             end
         end)
     end
@@ -2520,7 +2529,7 @@ do
         if mousebutton ~= "RightButton" then return end
         -- One right-click, one menu: OnClick and OnMouseUp both lead here
         -- (hookMenu), and a client may fire both for the same press.
-        if self.gseABMenuOpenedAt and GetTime() - self.gseABMenuOpenedAt < 0.3 then return end
+        if abMenuOpenedAt[self] and GetTime() - abMenuOpenedAt[self] < 0.3 then return end
         -- Open on the release, as Blizzard's right-click menus do. Opened on
         -- the press, the menu sees that same press land outside it and closes
         -- at once (WoW Forever). A bar that sends no release in OnClick still
@@ -2529,9 +2538,9 @@ do
         -- Ticks from a menu that has only just closed go on the buttons
         -- first: this menu reads what is on them. Then it opens.
         if applyStateTicks() then
-            self.gseABMenuOpenedAt = GetTime()
+            abMenuOpenedAt[self] = GetTime()
             C_Timer.After(0.1, function()
-                self.gseABMenuOpenedAt = nil
+                abMenuOpenedAt[self] = nil
                 gseEmptyButtonHandler(self, mousebutton)
             end)
             return
@@ -2585,7 +2594,14 @@ do
         -- A sequence's picture in the menu: its spec's, else its class's.
         local function sequenceIconText(specID)
             if specID and specID >= 15 then
-                local _, _, _, specIconID = GetSpecializationInfoByID(specID)
+                local specIconID
+                if GetSpecializationInfoByID then
+                    local _, _, _, iconID = GetSpecializationInfoByID(specID)
+                    specIconID = iconID
+                end
+                if not specIconID and GSE.GetSpecIcon then
+                    specIconID = GSE.GetSpecIcon(specID)
+                end
                 if specIconID then return "|T" .. specIconID .. ":16:16|t " end
             end
             return classIconText
@@ -2776,7 +2792,7 @@ do
             end)
         end
 
-        self.gseABMenuOpenedAt = GetTime()
+        abMenuOpenedAt[self] = GetTime()
         local function generator(ownerRegion, rootDescription)
             if existingSequence then
                 -- gse-button holds the sequence's id; show its label.
@@ -2969,8 +2985,8 @@ do
             local function hookEABButtons()
                 for i = 1, 180 do
                     local btn = _G["EABButton" .. i]
-                    if btn and not btn.gseRightClickHooked then
-                        btn.gseRightClickHooked = true
+                    if btn and not rightClickHooked[btn] then
+                        rightClickHooked[btn] = true
                         hookMenu(btn)
                     end
                 end
@@ -3044,8 +3060,8 @@ do
             local function hookBFButtons()
                 for i = 1, 1000 do
                     local btn = _G["ButtonForge" .. i]
-                    if btn and not btn.gseRightClickHooked and btn.IsObjectType and btn:IsObjectType("CheckButton") then
-                        btn.gseRightClickHooked = true
+                    if btn and not rightClickHooked[btn] and btn.IsObjectType and btn:IsObjectType("CheckButton") then
+                        rightClickHooked[btn] = true
                         hookMenu(btn)
                     end
                 end
@@ -3093,8 +3109,8 @@ do
         if depth > 8 or not frame.GetChildren then return end
         for _, child in ipairs({ frame:GetChildren() }) do
             if isNamedActionButton(child) then
-                if not child.gseRightClickHooked then
-                    child.gseRightClickHooked = true
+                if not rightClickHooked[child] then
+                    rightClickHooked[child] = true
                     hookMenu(child)
                 end
             else

@@ -64,6 +64,7 @@ Localization\ModL_zhTW.lua
 # Native.lua must load AFTER this so its `function GSE.X(...)` definitions
 # attach to the real GSE table instead of erroring on a nil global.
 API\Init.lua
+API\Compat.lua
 API\Modules.lua
 API\Native.lua
 API\Statics.lua

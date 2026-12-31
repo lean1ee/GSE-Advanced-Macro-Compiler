@@ -2,8 +2,11 @@ local _, GSE = ...
 
 local L = GSE.L
 local Statics = GSE.Static
+local Compat = GSE.Compat
 
-function GSE:UNIT_FACTION()
+function GSE:UNIT_FACTION(_, unit)
+    if not Compat.IsValueAccessible(unit) then return end
+    if unit ~= nil and unit ~= "player" then return end
     -- local pvpType, ffa, _ = GetZonePVPInfo()
     if UnitIsPVP("player") then
         GSE.PVPFlag = true
@@ -634,7 +637,6 @@ end
 -- is found by its icon among every spell the sequence names (all branches).
 -- No spell there has that icon (an item, a picked picture): no swipe.
 local overrideSpell = setmetatable({}, {__mode = "k"})
-local isSecretValue = _G.issecretvalue or function() return false end
 local function addClauseSpells(map, clauses)
     for _, clause in ipairs(clauses) do
         local target = GSE.GetMacroClauseTarget(clause)
@@ -677,7 +679,7 @@ end
 local sequenceIconSpells = {} -- [seq] = {exec = compiled steps, built = time, map = {[texture] = spellID}}
 local function spellForIcon(seq, texture)
     local executionseq = seq and GSE.SequencesExec and GSE.SequencesExec[seq]
-    if not (executionseq and texture) or isSecretValue(texture) then return nil end
+    if not executionseq or not Compat.IsValueAccessible(texture) or not texture then return nil end
     local entry = sequenceIconSpells[seq]
     -- Rebuilt when the sequence is recompiled, and on a miss at most every 5s
     -- (a spell not known yet at login, a talent swap).
@@ -814,10 +816,14 @@ end
 -- no charge is recharging. On Retail the object's values can be secret in
 -- combat; then it cannot be read as active and only the charge frame, which
 -- takes the object as it is, shows it.
+local function isDurationActive(duration)
+    return duration and duration:IsActive() and true or false
+end
+
 local function activeRecharge(spellID)
     if C_Spell and C_Spell.GetSpellChargeDuration then
         local duration = C_Spell.GetSpellChargeDuration(spellID)
-        local ok, active = pcall(function() return duration and duration:IsActive() and true or false end)
+        local ok, active = pcall(isDurationActive, duration)
         if ok and active then return duration end
         return nil, nil, nil, nil, duration
     end
@@ -1023,7 +1029,7 @@ local function applyOverrideGlow(button)
     local spellID, lit = overrideSpell[button], false
     if spellID and showing then
         lit = overlay.IsSpellOverlayed(spellID)
-        if isSecretValue(lit) then return end
+        if not Compat.IsValueAccessible(lit) then return end
         lit = lit and true or false
     end
     if lit == (overrideGlowing[button] or false) then return end
@@ -1075,7 +1081,7 @@ local function applyOverrideAssist(button)
     if not (button and button.GetAttribute and manager and manager.IsAssistedHighlightActive)
         or labLib(button) then return end
     local spellID, nextSpell, shown = overrideSpell[button], manager.lastNextCastSpellID, false
-    if spellID and nextSpell and not isSecretValue(nextSpell) and manager:IsAssistedHighlightActive()
+    if spellID and Compat.IsValueAccessible(nextSpell) and nextSpell and manager:IsAssistedHighlightActive()
         and overrideShowing(button) then
         shown = spellID == nextSpell
     end
@@ -1099,14 +1105,16 @@ if _G.AssistedCombatManager and _G.EventRegistry and _G.EventRegistry.RegisterCa
     local owner = CreateFrame("Frame")
     -- Next frame: after Blizzard's own pass, and after it has noted combat
     -- (the glow animates in combat only).
+    local function runRefreshAssist()
+        for buttonName in pairs(GSE.ButtonOverrides or {}) do
+            local btn = _G[buttonName]
+            applyOverrideAssist(btn)
+            -- Blizzard restyles its own buttons' proc glows on these too.
+            if overrideGlowing[btn] then styleOverrideAlert(btn) end
+        end
+    end
     local function refreshAssist()
-        C_Timer.After(0, function()
-            for buttonName in pairs(GSE.ButtonOverrides or {}) do
-                applyOverrideAssist(_G[buttonName])
-                -- Blizzard restyles its own buttons' proc glows on these too.
-                if overrideGlowing[_G[buttonName]] then styleOverrideAlert(_G[buttonName]) end
-            end
-        end)
+        C_Timer.After(0, runRefreshAssist)
     end
     _G.EventRegistry:RegisterCallback("AssistedCombatManager.OnAssistedHighlightSpellChange", refreshAssist, owner)
     _G.EventRegistry:RegisterCallback("AssistedCombatManager.OnSetUseAssistedHighlight", refreshAssist, owner)
@@ -1167,7 +1175,7 @@ local function applyOverrideRange(button)
     if not overrideShowing(button) then return end
     local spellID, inRange = overrideSpell[button], nil
     if spellID then inRange = spellInRange(spellID, "target") end
-    if isSecretValue(inRange) then return end
+    if not Compat.IsValueAccessible(inRange) then return end
     pcall(_G.ActionButton_UpdateRangeIndicator, button, inRange ~= nil, inRange)
     local outOfRange = inRange == false or nil
     if overrideOutOfRange[button] ~= outOfRange then
@@ -1204,8 +1212,13 @@ end
 -- On a cooldown of its own, past the global one, for HUI's cooldown colour.
 local function onOwnCooldown(spellID)
     local info = GSE.GetSpellCooldown(spellID)
-    if not info or isSecretValue(info.isActive) or isSecretValue(info.isOnGCD) then return false end
+    if not Compat.IsTableAccessible(info) or not Compat.IsValueAccessible(info.isActive) or not Compat.IsValueAccessible(info.isOnGCD) then
+        return false
+    end
     if info.isActive ~= nil then return info.isActive and not info.isOnGCD end
+    if not Compat.IsValueAccessible(info.duration) or not Compat.IsValueAccessible(info.startTime) then
+        return false
+    end
     return (info.duration or 0) > 1.5 and (info.startTime or 0) > 0
 end
 -- The icon's tint for the spell it shows, as WoW's bars paint theirs: white
@@ -1228,7 +1241,7 @@ applyOverrideUsable = function(button)
     else
         return false
     end
-    if isSecretValue(usable) or isSecretValue(noMana) then return false end
+    if not Compat.IsValueAccessible(usable) or not Compat.IsValueAccessible(noMana) then return false end
     local r, g, b, desaturate = huiTint(button, onOwnCooldown(spellID), overrideOutOfRange[button], usable, noMana)
     if not r then
         -- WoW's own bars: white, blue short of power, grey not usable; no
@@ -1244,6 +1257,7 @@ applyOverrideUsable = function(button)
 end
 GSE.ApplyOverrideUsable = applyOverrideUsable -- the icon colour guard, below
 
+local updateRangeWatcher
 do
     local watcher = CreateFrame("Frame")
     watcher:RegisterEvent("SPELL_UPDATE_COOLDOWN")
@@ -1271,14 +1285,26 @@ do
             if COUNT[event] and apply ~= applyOverrideCount then applyOverrideCount(_G[buttonName]) end
         end
     end)
-    if _G.ActionButton_UpdateRangeIndicator then
-        local sinceRange = 0
-        watcher:SetScript("OnUpdate", function(_, elapsed)
-            sinceRange = sinceRange + elapsed
-            if sinceRange < 0.2 then return end
+    local sinceRange = 0
+    local rangeOnUpdateActive = false
+    local function rangeOnUpdate(_, elapsed)
+        sinceRange = sinceRange + elapsed
+        if sinceRange < 0.2 then return end
+        sinceRange = 0
+        for buttonName in pairs(GSE.ButtonOverrides or {}) do applyOverrideRange(_G[buttonName]) end
+    end
+    updateRangeWatcher = function()
+        if not _G.ActionButton_UpdateRangeIndicator then return end
+        local hasOverrides = GSE.ButtonOverrides ~= nil and next(GSE.ButtonOverrides) ~= nil
+        if hasOverrides and not rangeOnUpdateActive then
             sinceRange = 0
-            for buttonName in pairs(GSE.ButtonOverrides or {}) do applyOverrideRange(_G[buttonName]) end
-        end)
+            watcher:SetScript("OnUpdate", rangeOnUpdate)
+            rangeOnUpdateActive = true
+        elseif not hasOverrides and rangeOnUpdateActive then
+            watcher:SetScript("OnUpdate", nil)
+            sinceRange = 0
+            rangeOnUpdateActive = false
+        end
     end
 end
 -- A held key on an override button arrives as repeated presses whose down and
@@ -2536,6 +2562,7 @@ local function LoadOverrides(force)
         -- A button just given a sequence starts from the keys it has now.
         if GSE.CheckOverrideKeys then GSE.CheckOverrideKeys() end
     end
+    updateRangeWatcher()
 end
 
 -- Which spec + saved talent loadout the last rebuild bound for, and whether a
@@ -2733,6 +2760,7 @@ function GSE.ReleaseActionBarOverride(buttonName)
     end
     revertOverrideButton(buttonName)
     GSE.ButtonOverrides[buttonName] = nil
+    updateRangeWatcher()
     refreshClearedOverrideIcon(_G[buttonName])
     return true
 end
@@ -3216,6 +3244,10 @@ end
 startup()
 
 local spellIconRefreshQueued = false
+local function repaintAllGSEOverrideIconsDeferred()
+    repaintAllGSEOverrideIcons(false)
+end
+
 local function refreshCurrentSpellIconsNow()
     if GSE.SequencesExec then
         for name, _ in pairs(GSE.SequencesExec) do
@@ -3227,9 +3259,12 @@ local function refreshCurrentSpellIconsNow()
     end
 
     repaintAllGSEOverrideIcons(false)
-    C_Timer.After(0, function()
-        repaintAllGSEOverrideIcons(false)
-    end)
+    C_Timer.After(0, repaintAllGSEOverrideIconsDeferred)
+end
+
+local function runQueuedSpellIconRefresh()
+    spellIconRefreshQueued = false
+    refreshCurrentSpellIconsNow()
 end
 
 local function queueCurrentSpellIconRefresh(immediate)
@@ -3241,10 +3276,7 @@ local function queueCurrentSpellIconRefresh(immediate)
 
     if spellIconRefreshQueued then return end
     spellIconRefreshQueued = true
-    C_Timer.After(0.05, function()
-        spellIconRefreshQueued = false
-        refreshCurrentSpellIconsNow()
-    end)
+    C_Timer.After(0.05, runQueuedSpellIconRefresh)
 end
 
 function GSE:SPELL_UPDATE_USABLE()

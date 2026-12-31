@@ -39,6 +39,7 @@ local editing = false -- WoW's Edit Mode is open: every bar shows to be placed
 local keybinding = false -- WoW's Quick Keybind mode is on: every button shows to be bound
 local inCombat = InCombatLockdown() -- for the In Combat / Out of Combat bars
 local pendingLayout = false -- a change waited for combat to end
+local pendingKeybindMode = false -- Quick Keybind mode change waited for combat to end
 
 local Masque = LibStub and LibStub("Masque", true)
 
@@ -123,11 +124,33 @@ local function barAlpha(b)
     return 0
 end
 
+-- Mouseover bars fade in under the mouse; alpha is allowed in combat.
+local function mouseoverOnUpdate(self, delta)
+    local elapsed = (self.gseMouseoverElapsed or 0) + delta
+    if elapsed < 0.1 then
+        self.gseMouseoverElapsed = elapsed
+        return
+    end
+    self.gseMouseoverElapsed = 0
+    if not dragging then
+        self:SetAlpha(barAlpha(self.gseBarIndex))
+    end
+end
+
 local function applyVisibility(b)
     local bar = bars[b]
+    local visibility = ns.Options().Bars[b].Visibility
     bar:SetAlpha(barAlpha(b))
+    if visibility == "MOUSEOVER" then
+        if bar:GetScript("OnUpdate") ~= mouseoverOnUpdate then
+            bar.gseMouseoverElapsed = 0
+            bar:SetScript("OnUpdate", mouseoverOnUpdate)
+        end
+    elseif bar:GetScript("OnUpdate") ~= nil then
+        bar:SetScript("OnUpdate", nil)
+    end
     if InCombatLockdown() then return end
-    local mouse = dragging or keybinding or ns.Options().Bars[b].Visibility ~= "HIDE"
+    local mouse = dragging or keybinding or visibility ~= "HIDE"
     for slot = 1, ns.BAR_SIZE do
         buttons[(b - 1) * ns.BAR_SIZE + slot]:EnableMouse(mouse)
     end
@@ -142,8 +165,17 @@ function ns.Refresh()
         return
     end
     pendingLayout = false
+    if pendingKeybindMode then
+        pendingKeybindMode = false
+        for _, button in ipairs(buttons) do
+            if button.DoModeChange then button:DoModeChange(keybinding) end
+        end
+    end
     if not GSE.ActionBarActive() then
-        for b = 1, BAR_COUNT do bars[b]:Hide() end
+        for b = 1, BAR_COUNT do
+            bars[b]:SetScript("OnUpdate", nil)
+            bars[b]:Hide()
+        end
         return
     end
     for b = 1, BAR_COUNT do
@@ -167,16 +199,7 @@ end
 for b = 1, BAR_COUNT do
     local bar = CreateFrame("Frame", "GSEActionBar" .. b, UIParent)
     bar:SetClampedToScreen(true)
-    -- Mouseover bars fade in under the mouse; alpha is allowed in combat.
-    local elapsed = 0
-    bar:SetScript("OnUpdate", function(self, delta)
-        elapsed = elapsed + delta
-        if elapsed < 0.1 then return end
-        elapsed = 0
-        if ns.Options().Bars[b].Visibility == "MOUSEOVER" and not dragging then
-            self:SetAlpha(barAlpha(b))
-        end
-    end)
+    bar.gseBarIndex = b
     bars[b] = bar
     bar.masque = Masque and Masque:Group(L["GSE Action Bar"], string.format(L["Bar %d"], b))
 end
@@ -254,8 +277,13 @@ end
 if _G.QuickKeybindFrame and _G.QuickKeybindButtonTemplateMixin then
     local function setKeybinding(on)
         keybinding = on
-        for _, button in ipairs(buttons) do
-            if button.DoModeChange then button:DoModeChange(on) end
+        if not InCombatLockdown() then
+            pendingKeybindMode = false
+            for _, button in ipairs(buttons) do
+                if button.DoModeChange then button:DoModeChange(on) end
+            end
+        else
+            pendingKeybindMode = true
         end
         ns.Refresh()
     end

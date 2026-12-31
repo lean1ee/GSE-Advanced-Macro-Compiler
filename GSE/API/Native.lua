@@ -48,50 +48,7 @@ function GSE.SafeSecureCmdOptionParse(options, suppressUIErrors)
     if suppressUIErrors then
         return getPreviewMacroOptionCandidate(options)
     end
-    if not suppressUIErrors then
-        local ok, result, target = pcall(SecureCmdOptionParse, options)
-        if ok then return result, target end
-        return nil
-    end
-
-    local errorFrame = UIErrorsFrame
-    local originalAddMessage
-    local hadUIErrorMessageEvent
-    if errorFrame and errorFrame.AddMessage then
-        local unknownMacroOptionPrefix =
-            type(ERR_UNKNOWN_MACRO_OPTION_S) == "string" and
-            (ERR_UNKNOWN_MACRO_OPTION_S:match("^(.-)%%s") or ERR_UNKNOWN_MACRO_OPTION_S) or
-            "Unknown macro option:"
-        originalAddMessage = errorFrame.AddMessage
-        local function filteredAddMessage(self, text, ...)
-            if
-                type(text) == "string" and unknownMacroOptionPrefix and unknownMacroOptionPrefix ~= "" and
-                    text:find(unknownMacroOptionPrefix, 1, true)
-             then
-                return
-            end
-            return originalAddMessage(self, text, ...)
-        end
-        local replaced = pcall(function() errorFrame.AddMessage = filteredAddMessage end)
-        if not replaced then originalAddMessage = nil end
-    end
-    if errorFrame and errorFrame.IsEventRegistered and errorFrame.UnregisterEvent then
-        local ok, registered = pcall(errorFrame.IsEventRegistered, errorFrame, "UI_ERROR_MESSAGE")
-        hadUIErrorMessageEvent = ok and registered
-        if hadUIErrorMessageEvent then
-            pcall(errorFrame.UnregisterEvent, errorFrame, "UI_ERROR_MESSAGE")
-        end
-    end
-
     local ok, result, target = pcall(SecureCmdOptionParse, options)
-
-    if hadUIErrorMessageEvent and errorFrame and errorFrame.RegisterEvent then
-        pcall(errorFrame.RegisterEvent, errorFrame, "UI_ERROR_MESSAGE")
-    end
-    if originalAddMessage and errorFrame then
-        pcall(function() errorFrame.AddMessage = originalAddMessage end)
-    end
-
     if ok then return result, target end
     return nil
 end

@@ -3209,10 +3209,15 @@ end
 
 --- This function resets a gsebutton back to its initial setting
 function GSE.ResetButtons()
+    if InCombatLockdown() then
+        return
+    end
     for k, _ in pairs(GSE.UsedSequences) do
         local gsebutton = _G[k]
-        gsebutton:SetAttribute("step", 1)
-        GSE.UpdateIcon(gsebutton, true)
+        if gsebutton then
+            gsebutton:SetAttribute("step", 1)
+            GSE.UpdateIcon(gsebutton, true)
+        end
         GSE.UsedSequences[k] = nil
     end
 end
@@ -3257,8 +3262,8 @@ function GSE.OOCUpdateSequence(id, sequence)
     local name = GSE.ResolveSequenceId(id)
     local label = env.Name
 
-    -- Avoid rebuilding the secure button while a boss encounter is still active.
-    if GSE.IsEncounterInProgress and GSE.IsEncounterInProgress() then
+    -- Avoid rebuilding the secure button while in combat lockdown or a boss encounter.
+    if InCombatLockdown() or (GSE.IsEncounterInProgress and GSE.IsEncounterInProgress()) then
         GSE.UpdateSequence(id, sequence)
         return
     end
@@ -3451,10 +3456,14 @@ function GSE.GetMacroIcon(classid, id)
         if sequence.MetaData.SpecID == 0 then
             return "INV_MISC_QUESTIONMARK"
         else
-            local _, _, _, specicon, _, _, _ =
-                GetSpecializationInfoByID(
-                    (GSE.isEmpty(sequence.MetaData.SpecID) and GSE.GetCurrentSpecID() or sequence.MetaData.SpecID)
-                )
+            local specID = GSE.isEmpty(sequence.MetaData.SpecID) and GSE.GetCurrentSpecID() or sequence.MetaData.SpecID
+            local specicon
+            if GetSpecializationInfoByID then
+                _, _, _, specicon = GetSpecializationInfoByID(specID)
+            end
+            if not specicon and GSE.GetSpecIcon then
+                specicon = GSE.GetSpecIcon(specID)
+            end
             if specicon then
                 if type(specicon) == "string" then
                     --@debug@

@@ -139,36 +139,62 @@ local function scan(filter)
     if #out > 15 then print("   ... the rest are kept; /reload to write them.") end
 end
 
--- Start ─────────────────────────────────────────────────────────────────────
+-- Start / Stop (opt-in via /gsetaint start | stop) ─────────────────────────
+
+local ticker
+local hooked = false
 
 local function start()
-    if type(GSE.GSEOptions) ~= "table" then return end
-    GSE.GSEOptions.DebugTaintWatch = { entries = {} } -- fresh each session
-    log = GSE.GSEOptions.DebugTaintWatch
-    for _, frameName in ipairs(SNAPPED) do
-        local frame = _G[frameName]
-        if type(frame) == "table" and type(frame.SetSnappedToFrame) == "function" then
-            hooksecurefunc(frame, "SetSnappedToFrame", function(self)
-                checkField(frameName, self, "snappedToFrame", true)
-            end)
+    if ticker then
+        print(PREFIX .. "already running. /gsetaint stop to stop.")
+        return
+    end
+    if type(GSE.GSEOptions) == "table" then
+        GSE.GSEOptions.DebugTaintWatch = { entries = {} } -- fresh each session
+        log = GSE.GSEOptions.DebugTaintWatch
+    end
+    if not hooked then
+        hooked = true
+        for _, frameName in ipairs(SNAPPED) do
+            local frame = _G[frameName]
+            if type(frame) == "table" and type(frame.SetSnappedToFrame) == "function" then
+                hooksecurefunc(frame, "SetSnappedToFrame", function(self)
+                    if ticker then
+                        checkField(frameName, self, "snappedToFrame", true)
+                    end
+                end)
+            end
         end
     end
     watchFrames()
-    C_Timer.NewTicker(2, watchFrames)
+    ticker = C_Timer.NewTicker(2, watchFrames)
+    print(PREFIX .. "monitoring started. /gsetaint stop to stop.")
 end
 
-local loader = CreateFrame("Frame")
-loader:RegisterEvent("PLAYER_LOGIN")
-loader:SetScript("OnEvent", start)
+local function stop()
+    if ticker then
+        ticker:Cancel()
+        ticker = nil
+        print(PREFIX .. "monitoring stopped.")
+    else
+        print(PREFIX .. "not running.")
+    end
+end
 
 SLASH_GSETAINT1 = "/gsetaint"
 SlashCmdList.GSETAINT = function(msg)
     local cmd, arg = (msg or ""):match("^(%S*)%s*(.-)$")
-    if cmd == "scan" then
+    if cmd == "start" then
+        start()
+        return
+    elseif cmd == "stop" then
+        stop()
+        return
+    elseif cmd == "scan" then
         scan(arg)
         return
     end
-    print(string.format(PREFIX .. "%d entries this session. /gsetaint scan [filter] to search.",
-        log and #log.entries or 0))
+    print(string.format(PREFIX .. "%s (%d entries this session). Usage: /gsetaint start | stop | scan [filter]",
+        ticker and "running" or "stopped", log and #log.entries or 0))
 end
 --@end-debug@

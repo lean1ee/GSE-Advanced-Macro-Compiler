@@ -1,6 +1,7 @@
 local _, GSE = ...
 
 local Statics = GSE.Static
+local Compat = GSE.Compat
 local GCD = nil
 
 -- The "Next Cast" column shows Blizzard's Assisted Highlight recommendation,
@@ -102,34 +103,51 @@ end
 -- value touch is pcall-guarded because individual returns can still be secret
 -- values that throw when read/compared in addon code (which would otherwise
 -- abort the whole trace and blank every column).
+local function resolveCastFromInfo(name, spellID, castBarID)
+    local isCasting = false
+    if Compat.IsSecret(castBarID) or castBarID ~= nil then
+        isCasting = true
+    end
+    local safeSpellID = Compat.SafeNumber(spellID)
+    if safeSpellID then
+        isCasting = true
+        local okInfo, info = pcall(GSE.GetSpellInfo, safeSpellID)
+        local resolvedName = okInfo and type(info) == "table" and Compat.SafeString(info.name)
+        if resolvedName and resolvedName ~= "" then
+            return resolvedName, true
+        end
+    elseif Compat.IsSecret(spellID) or spellID ~= nil then
+        isCasting = true
+    end
+    local safeName = Compat.SafeString(name)
+    if safeName and safeName ~= "" then
+        return safeName, true
+    end
+    if Compat.IsSecret(name) or name ~= nil then
+        isCasting = true
+    end
+    return nil, isCasting
+end
+
 local function ResolvePlayerCast()
     local castName, isCasting = nil, false
-    local function tryUnit(infoFn, spellIDIndex, castBarIDIndex)
-        if type(infoFn) ~= "function" then return end
-        pcall(function()
-            local r = { infoFn("player") }
-            -- castBarID is never secret and is present whenever a cast bar shows.
-            if castBarIDIndex and r[castBarIDIndex] ~= nil then isCasting = true end
-            local spellID = r[spellIDIndex]
-            if spellID ~= nil then
-                isCasting = true
-                local info = GSE.GetSpellInfo(spellID)
-                if info and info.name ~= nil and info.name ~= "" then
-                    castName = info.name
-                    return
-                end
-            end
-            -- Fallback to the name return (older clients, or when not withheld).
-            local name = r[1]
-            if name ~= nil and name ~= "" then
-                castName = name
-                isCasting = true
-            end
-        end)
+    if type(UnitCastingInfo) == "function" then
+        local ok, name, _, _, _, _, _, _, _, spellID, castBarID = pcall(UnitCastingInfo, "player")
+        if ok then
+            castName, isCasting = resolveCastFromInfo(name, spellID, castBarID)
+        end
     end
-    tryUnit(UnitCastingInfo, 9, 10)      -- UnitCastingInfo: castingSpellID=9, castBarID=10
-    if GSE.isEmpty(castName) then
-        tryUnit(UnitChannelInfo, 8, nil) -- UnitChannelInfo: spellID=8
+    if GSE.isEmpty(castName) and type(UnitChannelInfo) == "function" then
+        local ok, name, _, _, _, _, _, _, spellID = pcall(UnitChannelInfo, "player")
+        if ok then
+            local chName, chCasting = resolveCastFromInfo(name, spellID, nil)
+            if not GSE.isEmpty(chName) then
+                castName = chName
+            end
+            if chCasting then
+                isCasting = true
+            end
+        end
     end
     return castName, isCasting
 end
@@ -140,7 +158,9 @@ function GSE.TraceSequence(button, step, spell, blockPath)
         if GSE.isEmpty(spell) then
             spell = "No spell resolved"
         end
-        local isUsable, notEnoughMana = C_Spell.IsSpellUsable(spell)
+        local rawUsable, rawNotEnoughMana = C_Spell.IsSpellUsable(spell)
+        local isUsable = Compat.SafeBoolean(rawUsable, false)
+        local notEnoughMana = Compat.SafeBoolean(rawNotEnoughMana, false)
         local usableOutput, manaOutput, GCDOutput, CastingOutput
         local spellid = GSE.GetSpellId(spell, Statics.TranslatorMode.ID)
         local foundOutput, FoundInSpellBook
@@ -190,9 +210,10 @@ function GSE.TraceSequence(button, step, spell, blockPath)
         local nextCastName = ""
         if ASSISTED_HIGHLIGHT_AVAILABLE then
             local ok, nextCastSpell = pcall(C_AssistedCombat.GetNextCastSpell)
-            if ok and nextCastSpell then
-                local nextCastInfo = GSE.GetSpellInfo(nextCastSpell)
-                nextCastName = (nextCastInfo and nextCastInfo.name) or ""
+            local safeNextCastSpell = ok and Compat.SafeNumber(nextCastSpell) or nil
+            if safeNextCastSpell then
+                local nextCastInfo = GSE.GetSpellInfo(safeNextCastSpell)
+                nextCastName = (nextCastInfo and Compat.SafeString(nextCastInfo.name, "")) or ""
             end
         end
         local actionOutput = ColorText(spell and (GSE.GetSpellId(spell, Statics.TranslatorMode.Current) or spell) or "nil", "|cFFFFF569")
@@ -249,8 +270,23 @@ function GSE.TraceSequence(button, step, spell, blockPath)
     end
 end
 
+local function clearGCD()
+    GCD = nil
+    --@debug@
+    GSE.PrintDebugMessage("GCD OFF")
+    --@end-debug@
+end
+
+local function finitePositiveNumber(val)
+    local n = Compat.SafeNumber(val)
+    if n and n > 0 and n < math.huge and n == n then
+        return n
+    end
+    return nil
+end
+
 function GSE:UNIT_SPELLCAST_SUCCEEDED(event, unit, action, sped)
-    if unit == "player" then
+    if Compat.SafeEqual(unit, "player") then
         -- Bail out quietly if GSE core did not finish initialising (e.g. the
         -- main GSE addon aborted before GSE.split / GSE.GameMode were defined).
         -- Without this the handler errors on every successful cast in combat
@@ -259,37 +295,29 @@ function GSE:UNIT_SPELLCAST_SUCCEEDED(event, unit, action, sped)
             return
         end
         local GCD_Timer
-        local elements = GSE.split(action, "-")
-        local successfulSpellID = tonumber(sped) or tonumber(elements and elements[6]) or sped or (elements and elements[6])
+        local safeAction = Compat.SafeString(action)
+        local elements = safeAction and GSE.split(safeAction, "-") or nil
+        local safeSped = Compat.SafeNumber(sped)
+        local elementSpellID = elements and tonumber(elements[6]) or nil
+        local successfulSpellID = safeSped or elementSpellID
         local successfulSpellLookup = successfulSpellID or (elements and elements[6])
         local successfulSpellName
         if GSE.GameMode > 1 then
             if GSE.GameMode > 11 then
-                local spellid = successfulSpellLookup
-                local cooldownInfo = GSE.GetSpellCooldown(spellid)
-                local potentialGCD = cooldownInfo and cooldownInfo.duration or GSE.GetGCD()
-                if issecretvalue(potentialGCD)then
-                    GCD_Timer = GSE.GetGCD()
-                else
-                    GCD_Timer = potentialGCD
-                end
-            else
-                GCD_Timer = GSE.GetGCD()
+                local cooldownInfo = successfulSpellLookup and Compat.IsValueAccessible(successfulSpellLookup)
+                    and GSE.GetSpellCooldown(successfulSpellLookup)
+                GCD_Timer = finitePositiveNumber(cooldownInfo and cooldownInfo.duration)
             end
-        else
+            if not GCD_Timer then
+                GCD_Timer = finitePositiveNumber(GSE.GetGCD())
+            end
+        end
+        if not GCD_Timer then
             GCD_Timer = 1.5
         end
         GCD = true
 
-        C_Timer.After(
-            GCD_Timer,
-            function()
-                GCD = nil
-                --@debug@
-                GSE.PrintDebugMessage("GCD OFF")
-                --@end-debug@
-            end
-        )
+        C_Timer.After(GCD_Timer, clearGCD)
         --@debug@
         GSE.PrintDebugMessage("GCD Delay:" .. " " .. GCD_Timer)
         --@end-debug@
@@ -298,24 +326,30 @@ function GSE:UNIT_SPELLCAST_SUCCEEDED(event, unit, action, sped)
         local foundskill = false
         if GSE.GameMode > 10 then
             local spell
-
-            local found = successfulSpellLookup and C_SpellBook.FindSpellBookSlotForSpell(successfulSpellLookup)
+            local found
+            if successfulSpellLookup and Compat.IsValueAccessible(successfulSpellLookup)
+                and C_SpellBook and C_SpellBook.FindSpellBookSlotForSpell then
+                local ok, slot = pcall(C_SpellBook.FindSpellBookSlotForSpell, successfulSpellLookup)
+                if ok then
+                    found = slot
+                end
+            end
             if found then
                 foundskill = true
                 local spellInfo = GSE.GetSpellInfo(successfulSpellLookup)
-                spell = spellInfo and spellInfo.name
+                spell = spellInfo and Compat.SafeString(spellInfo.name)
                 successfulSpellName = spell
             end
-            if foundskill then
+            if foundskill and spell then
                 if GSE.RecorderActive then
                     GSE.GUIRecordFrame.RecordSequenceBox:SetText(
                         GSE.GUIRecordFrame.RecordSequenceBox:GetText() .. spell .. "\n"
                     )
                 end
             end
-        else
+        elseif successfulSpellLookup and Compat.IsValueAccessible(successfulSpellLookup) then
             local spellInfo = GSE.GetSpellInfo(successfulSpellLookup)
-            local spell = spellInfo and spellInfo.name
+            local spell = spellInfo and Compat.SafeString(spellInfo.name)
             successfulSpellName = spell
             local fskilltype = spell and GetSpellBookItemInfo(spell)
             if not GSE.isEmpty(fskilltype) then
@@ -331,4 +365,14 @@ function GSE:UNIT_SPELLCAST_SUCCEEDED(event, unit, action, sped)
         end
     end
 end
-GSE:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+
+local spellcastWatcher = CreateFrame("Frame")
+if spellcastWatcher.RegisterUnitEvent then
+    spellcastWatcher:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+else
+    spellcastWatcher:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+end
+local function onPlayerSpellcastSucceeded(_, event, unit, action, sped)
+    GSE:UNIT_SPELLCAST_SUCCEEDED(event, unit, action, sped)
+end
+spellcastWatcher:SetScript("OnEvent", onPlayerSpellcastSucceeded)

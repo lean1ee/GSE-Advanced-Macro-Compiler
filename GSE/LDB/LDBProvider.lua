@@ -45,7 +45,7 @@ icon:Register(dataObjectName, dataobj, GSE.GSEOptions.showMiniMap)
 
 local LibDBCompartment = LibStub:GetLibrary("LibDBCompartment-1.0")
 LibDBCompartment:Register(L["GSE"], dataobj)
-local baseFont = CreateFont("baseFont")
+local baseFont = CreateFont("GSE_LDBBaseFont")
 
 -- Check for ElvUI
 if GSE.isEmpty(ElvUI) then

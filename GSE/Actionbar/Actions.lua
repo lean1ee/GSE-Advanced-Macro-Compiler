@@ -204,6 +204,7 @@ function ns.PickupAction(action)
 end
 
 local function setup()
+local Compat = GSE.Compat
 
 local function region(button, key, suffix)
     return button[key] or _G[button:GetName() .. suffix]
@@ -230,6 +231,75 @@ local function applyAttributes(button)
     button:SetAttribute("type", actionType)
 end
 
+local function paintCooldown(button, cooldown, spellID, itemID)
+    -- A spell's through GSE's override path: on Retail the start and
+    -- duration can be secret, which SetCooldown refuses from an addon,
+    -- so the duration object goes to the frame instead.
+    if spellID and GSE.SetSpellCooldown then
+        return GSE.SetSpellCooldown(cooldown, spellID, region(button, "chargeCooldown", "ChargeCooldown"))
+    end
+    local start, duration, modRate = 0, 0, nil
+    if spellID then
+        local info = GSE.GetSpellCooldown(spellID)
+        if info and Compat.IsTableAccessible(info) then
+            if not Compat.IsValueAccessible(info.startTime) or not Compat.IsValueAccessible(info.duration) then
+                return
+            end
+            start = Compat.SafeNumber(info.startTime, 0)
+            duration = Compat.SafeNumber(info.duration, 0)
+            modRate = Compat.SafeNumber(info.modRate, nil)
+        end
+    elseif itemID then
+        local getItemCooldown = C_Container and C_Container.GetItemCooldown or GetItemCooldown
+        if getItemCooldown then
+            local s, d = getItemCooldown(itemID)
+            if not Compat.IsValueAccessible(s) or not Compat.IsValueAccessible(d) then
+                return
+            end
+            start = Compat.SafeNumber(s, 0)
+            duration = Compat.SafeNumber(d, 0)
+        end
+    end
+    cooldown:SetCooldown(start, duration, modRate)
+end
+
+local function paintCount(count, action, spellID, itemID)
+    if itemID and action.kind ~= "toy" then
+        local isConsumable = C_Item and C_Item.IsConsumableItem or IsConsumableItem
+        if isConsumable and Compat.SafeBoolean(isConsumable(itemID), false) then
+            local getCount = C_Item and C_Item.GetItemCount or GetItemCount
+            if getCount then
+                local n = Compat.SafeNumber(getCount(itemID, false, true))
+                if n then count:SetText(n) end
+            end
+        end
+    elseif spellID then
+        local current, max
+        if C_Spell and C_Spell.GetSpellCharges then
+            local charges = C_Spell.GetSpellCharges(spellID)
+            if charges and Compat.IsTableAccessible(charges) then
+                current, max = charges.currentCharges, charges.maxCharges
+            end
+        elseif GetSpellCharges then
+            current, max = GetSpellCharges(spellID)
+        end
+        current = Compat.SafeNumber(current)
+        max = Compat.SafeNumber(max)
+        if max and max > 1 and current then count:SetText(current) end
+    end
+end
+
+local function queryUsability(action, spellID, itemID)
+    if spellID then
+        local fn = C_Spell and C_Spell.IsSpellUsable or IsUsableSpell
+        if fn then return fn(spellID) end
+    elseif itemID and action.kind == "item" then
+        local fn = C_Item and C_Item.IsUsableItem or IsUsableItem
+        if fn then return fn(itemID) end
+    end
+    return true, false
+end
+
 -- Cooldown, count and usability, as WoW's bars show them. In combat on
 -- Retail these can be secret values, which addon code may pass on to a
 -- widget but not test, so each part is on its own and may simply not show.
@@ -237,82 +307,45 @@ local function paintState(button, action)
     local spellID, itemID = targetsOf(action)
     local cooldown = region(button, "cooldown", "Cooldown")
     if cooldown then
-        pcall(function()
-            -- A spell's through GSE's override path: on Retail the start and
-            -- duration can be secret, which SetCooldown refuses from an addon,
-            -- so the duration object goes to the frame instead.
-            if spellID and GSE.SetSpellCooldown then
-                return GSE.SetSpellCooldown(cooldown, spellID, region(button, "chargeCooldown", "ChargeCooldown"))
-            end
-            local start, duration, modRate = 0, 0, nil
-            if spellID then
-                local info = GSE.GetSpellCooldown(spellID)
-                if info then start, duration, modRate = info.startTime, info.duration, info.modRate end
-            elseif itemID then
-                local getItemCooldown = C_Container and C_Container.GetItemCooldown or GetItemCooldown
-                start, duration = getItemCooldown(itemID)
-            end
-            cooldown:SetCooldown(start or 0, duration or 0, modRate)
-        end)
+        pcall(paintCooldown, button, cooldown, spellID, itemID)
     end
     local count = region(button, "Count", "Count")
     if count then
         count:SetText("")
-        pcall(function()
-            if itemID and action.kind ~= "toy" then
-                local isConsumable = C_Item and C_Item.IsConsumableItem or IsConsumableItem
-                if isConsumable(itemID) then
-                    local getCount = C_Item and C_Item.GetItemCount or GetItemCount
-                    count:SetText(getCount(itemID, false, true))
-                end
-            elseif spellID then
-                local current, max
-                if C_Spell and C_Spell.GetSpellCharges then
-                    local charges = C_Spell.GetSpellCharges(spellID)
-                    if charges then current, max = charges.currentCharges, charges.maxCharges end
-                elseif GetSpellCharges then
-                    current, max = GetSpellCharges(spellID)
-                end
-                if max and max > 1 then count:SetText(current) end
-            end
-        end)
+        pcall(paintCount, count, action, spellID, itemID)
     end
     local icon = region(button, "icon", "Icon")
     if icon then
-        icon:SetVertexColor(1, 1, 1)
-        pcall(function()
-            local usable, noMana = true, false
-            if spellID then
-                usable, noMana = (C_Spell and C_Spell.IsSpellUsable or IsUsableSpell)(spellID)
-            elseif itemID and action.kind == "item" then
-                usable, noMana = (C_Item and C_Item.IsUsableItem or IsUsableItem)(itemID)
-            end
-            if usable then
-                icon:SetVertexColor(1, 1, 1)
-            elseif noMana then
-                icon:SetVertexColor(0.5, 0.5, 1)
-            else
-                icon:SetVertexColor(0.4, 0.4, 0.4)
-            end
-        end)
+        local ok, usable, noMana = pcall(queryUsability, action, spellID, itemID)
+        if not ok or not Compat.IsValueAccessible(usable) or not Compat.IsValueAccessible(noMana) then
+            icon:SetVertexColor(1, 1, 1)
+        elseif Compat.SafeBoolean(usable, false) then
+            icon:SetVertexColor(1, 1, 1)
+        elseif Compat.SafeBoolean(noMana, false) then
+            icon:SetVertexColor(0.5, 0.5, 1)
+        else
+            icon:SetVertexColor(0.4, 0.4, 0.4)
+        end
+    end
+end
+
+local function applyGlow(button, shown)
+    if ActionButtonSpellAlertManager then
+        if shown then
+            ActionButtonSpellAlertManager:ShowAlert(button)
+        else
+            ActionButtonSpellAlertManager:HideAlert(button)
+        end
+    elseif shown and ActionButton_ShowOverlayGlow then
+        ActionButton_ShowOverlayGlow(button)
+    elseif not shown and ActionButton_HideOverlayGlow then
+        ActionButton_HideOverlayGlow(button)
     end
 end
 
 -- A spell's proc glow, as WoW's bars show it.
 local function setGlow(button, shown)
-    pcall(function()
-        if ActionButtonSpellAlertManager then
-            if shown then
-                ActionButtonSpellAlertManager:ShowAlert(button)
-            else
-                ActionButtonSpellAlertManager:HideAlert(button)
-            end
-        elseif shown and ActionButton_ShowOverlayGlow then
-            ActionButton_ShowOverlayGlow(button)
-        elseif not shown and ActionButton_HideOverlayGlow then
-            ActionButton_HideOverlayGlow(button)
-        end
-    end)
+    pcall(applyGlow, button, shown)
 end
 
 local function isOverlayed(spellID)
@@ -320,6 +353,17 @@ local function isOverlayed(spellID)
         return C_SpellActivationOverlay.IsSpellOverlayed(spellID)
     end
     return IsSpellOverlayed and IsSpellOverlayed(spellID)
+end
+
+local function checkSpellOverlayed(spellID)
+    if not spellID then return false end
+    return Compat.SafeBoolean(isOverlayed(spellID), false)
+end
+
+local function checkAssistedHighlight(manager, spellID, nextSpell)
+    if spellID == nil or nextSpell == nil then return false end
+    if not Compat.SafeBoolean(manager:IsAssistedHighlightActive(), false) then return false end
+    return Compat.SafeEqual(spellID, nextSpell)
 end
 
 -- The button shows its action. With none, a sequence's icon is GSE's
@@ -334,9 +378,7 @@ local function paintAssist(button, spellID)
     local manager = _G.AssistedCombatManager
     if not (manager and manager.SetAssistedHighlightFrameShown and manager.IsAssistedHighlightActive) then return end
     local nextSpell = manager.lastNextCastSpellID
-    local ok, shown = pcall(function()
-        return spellID ~= nil and nextSpell ~= nil and manager:IsAssistedHighlightActive() and spellID == nextSpell
-    end)
+    local ok, shown = pcall(checkAssistedHighlight, manager, spellID, nextSpell)
     shown = ok and shown or false
     if not shown and not button.gseAssisted then return end
     button.gseAssisted = shown or nil
@@ -377,7 +419,7 @@ local function paint(button)
     if name then name:SetText(action.kind == "macro" and action.name or "") end
     paintState(button, action)
     local spellID = targetsOf(action)
-    local ok, glow = pcall(function() return spellID and isOverlayed(spellID) and true or false end)
+    local ok, glow = pcall(checkSpellOverlayed, spellID)
     setGlow(button, ok and glow)
     paintAssist(button, spellID)
 end
@@ -479,32 +521,34 @@ cursorWatch:SetScript("OnEvent", function()
     if not GetCursorInfo() then pickedFrom, pickedAction = nil, nil end
 end)
 
+local function populateActionTooltip(action)
+    if action.kind == "spell" then
+        GameTooltip:SetSpellByID(currentSpell(action.id))
+    elseif action.kind == "mount" then
+        GameTooltip:SetSpellByID(mountSpell(action))
+    elseif action.kind == "toy" and GameTooltip.SetToyByItemID then
+        GameTooltip:SetToyByItemID(action.id)
+    elseif action.kind == "item" or action.kind == "toy" then
+        GameTooltip:SetItemByID(action.id)
+    elseif action.kind == "equipmentset" then
+        GameTooltip:SetEquipmentSet(action.name)
+    else
+        local spellID, itemID = macroTarget(action.name)
+        if spellID then
+            GameTooltip:SetSpellByID(spellID)
+        elseif itemID then
+            GameTooltip:SetItemByID(itemID)
+        else
+            GameTooltip:SetText(action.name)
+        end
+    end
+end
+
 local function actionTooltip(button)
     local action = ns.ActionOf(button)
     if not action then return end
     GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-    local shown = pcall(function()
-        if action.kind == "spell" then
-            GameTooltip:SetSpellByID(currentSpell(action.id))
-        elseif action.kind == "mount" then
-            GameTooltip:SetSpellByID(mountSpell(action))
-        elseif action.kind == "toy" and GameTooltip.SetToyByItemID then
-            GameTooltip:SetToyByItemID(action.id)
-        elseif action.kind == "item" or action.kind == "toy" then
-            GameTooltip:SetItemByID(action.id)
-        elseif action.kind == "equipmentset" then
-            GameTooltip:SetEquipmentSet(action.name)
-        else
-            local spellID, itemID = macroTarget(action.name)
-            if spellID then
-                GameTooltip:SetSpellByID(spellID)
-            elseif itemID then
-                GameTooltip:SetItemByID(itemID)
-            else
-                GameTooltip:SetText(action.name)
-            end
-        end
-    end)
+    local shown = pcall(populateActionTooltip, action)
     if not shown then GameTooltip:SetText(action.name or tostring(action.id)) end
     GameTooltip:Show()
 end
@@ -553,11 +597,16 @@ for _, event in ipairs({
     "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_USABLE", "SPELL_UPDATE_CHARGES", "SPELLS_CHANGED",
     "BAG_UPDATE_COOLDOWN", "BAG_UPDATE_DELAYED", "UPDATE_MACROS", "ACTIONBAR_UPDATE_COOLDOWN",
     "ACTIONBAR_UPDATE_USABLE", "PLAYER_EQUIPMENT_CHANGED", "EQUIPMENT_SETS_CHANGED", "PLAYER_TARGET_CHANGED",
-    "UNIT_POWER_FREQUENT", "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE",
+    "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE",
     "PLAYER_SPECIALIZATION_CHANGED", "ACTIVE_TALENT_GROUP_CHANGED", "PLAYER_REGEN_ENABLED",
 }) do
     -- Not every client has every event.
     pcall(events.RegisterEvent, events, event)
+end
+if events.RegisterUnitEvent then
+    pcall(events.RegisterUnitEvent, events, "UNIT_POWER_FREQUENT", "player")
+else
+    pcall(events.RegisterEvent, events, "UNIT_POWER_FREQUENT")
 end
 -- The assisted highlight's suggestion changing, and combat's edges (the
 -- ring animates in combat only): a repaint, a frame after Blizzard's own.
@@ -609,18 +658,28 @@ end
 local function inRange(action)
     local spellID, itemID = targetsOf(action)
     if spellID then
-        if C_Spell and C_Spell.IsSpellInRange then return C_Spell.IsSpellInRange(spellID, "target") end
+        if C_Spell and C_Spell.IsSpellInRange then
+            local result = C_Spell.IsSpellInRange(spellID, "target")
+            if not Compat.IsValueAccessible(result) then return nil end
+            return Compat.SafeBoolean(result, nil)
+        end
         local name = GetSpellInfo and GetSpellInfo(spellID)
         local result = name and IsSpellInRange and IsSpellInRange(name, "target")
+        result = Compat.SafeNumber(result)
         if result == nil then return nil end
         return result == 1
     elseif itemID and C_Item and C_Item.IsItemInRange then
         -- In combat WoW blocks this for anything but an enemy, and pcall
         -- doesn't stop the blocked-action report. No answer leaves the key's
         -- usual colour.
-        if InCombatLockdown() and not UnitCanAttack("player", "target") then return nil end
-        return C_Item.IsItemInRange(itemID, "target")
+        if InCombatLockdown() and not Compat.SafeBoolean(UnitCanAttack("player", "target"), false) then return nil end
+        local result = C_Item.IsItemInRange(itemID, "target")
+        if not Compat.IsValueAccessible(result) then return nil end
+        return Compat.SafeBoolean(result, nil)
     end
+end
+local function updateButtonRange(hotkey, action)
+    hotkeyColour(hotkey, inRange(action) == false)
 end
 events:SetScript("OnUpdate", function(_, elapsed)
     sinceRange = sinceRange + elapsed
@@ -631,9 +690,7 @@ events:SetScript("OnUpdate", function(_, elapsed)
         local action = button:IsVisible() and ns.ActionOf(button)
         local hotkey = region(button, "HotKey", "HotKey")
         if action and hotkey then
-            pcall(function()
-                hotkeyColour(hotkey, inRange(action) == false)
-            end)
+            pcall(updateButtonRange, hotkey, action)
         end
     end
 end)

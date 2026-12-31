@@ -119,7 +119,7 @@ function ns.MigrateKeybinds()
     if changed then
         -- The set WoW is using: the account's or this character's.
         local current = GetCurrentBindingSet and GetCurrentBindingSet()
-        SaveBindings(current or 2)
+        GSE.SaveBindings(current or 2)
     end
     GSE.GSE_C.Updates.actionBarKeys = true
     if bySpec then GSE.GSE_C.Updates.actionBarKeysBySpec = true end

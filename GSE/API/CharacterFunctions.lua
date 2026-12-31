@@ -32,11 +32,16 @@ local lastKnownHaste = 0
 
 --- Return the current GCD for the current character
 function GSE.GetGCD()
-    local haste = UnitSpellHaste("player")
-    local ok, gcd = pcall(function() return 1.5 / (1 + 0.01 * haste) end)
-    if ok then
+    local rawHaste = UnitSpellHaste and UnitSpellHaste("player")
+    local haste
+    if GSE.Compat then
+        haste = GSE.Compat.SafeNumber(rawHaste)
+    else
+        haste = tonumber(rawHaste)
+    end
+    if haste ~= nil then
         lastKnownHaste = haste
-        return gcd
+        return 1.5 / (1 + 0.01 * haste)
     end
     return 1.5 / (1 + 0.01 * lastKnownHaste)
 end
@@ -54,16 +59,23 @@ function GSE.GetCurrentClassNormalisedName()
 end
 
 function GSE.GetClassIDforSpec(specid)
+    specid = tonumber(specid)
+    if not specid then
+        return 0
+    end
     local classid = 0
     if GSE.GameMode < 5 then
         -- Pre-MoP classic: no specialisations exist. GetCurrentSpecID() already
         -- returns the class ID for these versions, so specid IS the class ID.
-        return specid or 0
+        return specid
     else
-        local _, _, _, _, _, class = GetSpecializationInfoByID(specid)
+        local class
+        if GetSpecializationInfoByID then
+            _, _, _, _, _, class = GetSpecializationInfoByID(specid)
+        end
         if specid <= 13 then
             classid = specid
-        elseif class then
+        elseif class and C_CreatureInfo and C_CreatureInfo.GetClassInfo then
             for i = 1, 13, 1 do
                 local classInfo = C_CreatureInfo.GetClassInfo(i)
                 local st = classInfo and classInfo.classFile
@@ -75,7 +87,9 @@ function GSE.GetClassIDforSpec(specid)
         -- WoW Forever knows no retail spec id (66 is Protection Paladin there
         -- only through the talent-tree mapping in Statics.lua), so the client
         -- answers nothing and the sequence would be filed as Global.
-        if classid == 0 then classid = GSE.SpecIDClassList[specid] or 0 end
+        if classid == 0 and GSE.SpecIDClassList then
+            classid = GSE.SpecIDClassList[specid] or 0
+        end
     end
     return classid
 end
@@ -125,19 +139,33 @@ Statics.Icons.Personal = GSE.GetClassIcon(GSE.GetCurrentClassID()) or Statics.Ic
 
 --- Check if the specID provided matches the players current class
 function GSE.isSpecIDForCurrentClass(specID)
-    local _, _, _, _, _, _, specclass = GetSpecializationInfoByID(specID)
+    specID = tonumber(specID)
+    if not specID then return false end
+    local specclass
+    if GetSpecializationInfoByID then
+        _, _, _, _, _, _, specclass = GetSpecializationInfoByID(specID)
+    end
     local _, currentenglishclass, currentclassId = UnitClass("player")
     specclass = specclass or ""
     if specID > 15 then
         --@debug@
-        GSE.PrintDebugMessage("Checking if specID " .. specID .. " " .. specclass .. " equals " .. currentenglishclass)
+        GSE.PrintDebugMessage("Checking if specID " .. specID .. " " .. specclass .. " equals " .. tostring(currentenglishclass))
         --@end-debug@
     else
         --@debug@
-        GSE.PrintDebugMessage("Checking if specID " .. specID .. " equals currentclassid " .. currentclassId)
+        GSE.PrintDebugMessage("Checking if specID " .. specID .. " equals currentclassid " .. tostring(currentclassId))
         --@end-debug@
     end
-    return (specclass == currentenglishclass or specID == currentclassId)
+    if specclass ~= "" and specclass == currentenglishclass then
+        return true
+    end
+    if specID == currentclassId then
+        return true
+    end
+    if currentclassId and GSE.SpecIDClassList and GSE.SpecIDClassList[specID] == currentclassId then
+        return true
+    end
+    return false
 end
 
 function GSE.GetSpecNames()
@@ -279,9 +307,11 @@ function GSE.LoadWeakAura(str)
     end
 end
 
-if not SaveBindings then
-    function SaveBindings(p)
-        AttemptToSaveBindings(p)
+function GSE.SaveBindings(p)
+    if SaveBindings then
+        return SaveBindings(p)
+    elseif AttemptToSaveBindings then
+        return AttemptToSaveBindings(p)
     end
 end
 
@@ -342,10 +372,15 @@ end
 --- specs (GSE.CurrentSpecKey), so they never come through here. tostring(nil)
 --- with no saved loadout, as it always was, so stored keys are untouched.
 function GSE.GetBindingLoadoutKey()
+    if GSE.HasTalentLoadouts and not GSE.HasTalentLoadouts() then
+        return tostring(nil)
+    end
     local currentSpecID = GSE.GetCurrentSpecID()
-    local saved =
-        currentSpecID and C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID and
-        C_ClassTalents.GetLastSelectedSavedConfigID(currentSpecID)
+    local saved
+    if currentSpecID and C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID then
+        local ok, val = pcall(C_ClassTalents.GetLastSelectedSavedConfigID, currentSpecID)
+        if ok then saved = val end
+    end
     return tostring(saved)
 end
 
@@ -353,17 +388,26 @@ function GSE.GetSelectedLoadoutConfigID()
     -- Read only. Running the talent frame's UpdateTreeInfo from addon code
     -- leaves its tree data tainted, and Blizzard's own Share > Copy to
     -- Clipboard is then blocked as GSE's (ADDON_ACTION_FORBIDDEN, #2161).
+    if GSE.HasTalentLoadouts and not GSE.HasTalentLoadouts() then
+        return nil
+    end
     local currentSpecID = GSE.GetCurrentSpecID()
-    local lastSelected =
-        currentSpecID and C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID and
-        C_ClassTalents.GetLastSelectedSavedConfigID(currentSpecID)
+    local lastSelected
+    if currentSpecID and C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID then
+        local ok, val = pcall(C_ClassTalents.GetLastSelectedSavedConfigID, currentSpecID)
+        if ok then lastSelected = val end
+    end
     local selectionID =
         PlayerSpellsFrame and PlayerSpellsFrame.TalentsFrame and PlayerSpellsFrame.TalentsFrame.LoadoutDropDown and
         PlayerSpellsFrame.TalentsFrame.LoadoutDropDown.GetSelectionID and
         PlayerSpellsFrame.TalentsFrame.LoadoutDropDown:GetSelectionID()
 
     -- the priority in authoritativeness is [default UI's dropdown] > [API] > ['ActiveConfigID'] > nil
-    local activeConfigID = C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_ClassTalents.GetActiveConfigID()
+    local activeConfigID
+    if C_ClassTalents and C_ClassTalents.GetActiveConfigID then
+        local ok, val = pcall(C_ClassTalents.GetActiveConfigID)
+        if ok then activeConfigID = val end
+    end
     return selectionID or lastSelected or activeConfigID or nil -- nil happens when you don't have any spec selected, e.g. on a freshly created character
 end
 

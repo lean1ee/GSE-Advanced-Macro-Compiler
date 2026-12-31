@@ -197,7 +197,11 @@ GSE.GUIAdvancedExport = function(exportframe, objectname, exportCategory)
         end
         if specid then
             if sid ~= specid and sid > 13 and specid > 13 then
-                local val = select(2, GetSpecializationInfoByID(specid))
+                local val = GetSpecializationInfoByID and select(2, GetSpecializationInfoByID(specid))
+                if not val and GSE.Static and GSE.Static.SpecIDList then
+                    local _ = GSE.Static.SpecIDList[0]
+                    val = GSE.Static.SpecIDList[specid]
+                end
                 local key = val and (specid .. val)
 
                 if key then
